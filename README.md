@@ -2,7 +2,9 @@
 
 Play any video on the **Corsair iCUE LCD Cap for Elite Capellix coolers** — straight over USB, no iCUE required for the screen.
 
-A small Rust tray app for Windows. Pick a video, and it streams to the 480×480 round LCD at 20 fps and loops it. Starts with Windows and replays your last video at logon.
+A small Rust tray app for Windows and Linux. Pick a video, and it streams to the 480×480 round LCD at 20 fps and loops it. Starts with the OS and replays your last video at logon.
+
+**Tested on:** CORSAIR iCUE H150i Elite with the official *LCD Cap for Elite Capellix coolers* (`1b1c:0c39`), Windows 11. Prebuilt binaries: [latest release](https://github.com/j0e1an/lcdcap/releases/latest) — `lcdcap-windows-x86_64.exe` and `lcdcap-linux-x86_64` (X11 tray, built on Ubuntu 24.04).
 
 ## What it is
 
@@ -37,12 +39,17 @@ offset  meaning
 
 ## Build
 
-Requires the MSVC toolchain and ffmpeg on `PATH`.
+Requires ffmpeg on `PATH`, plus:
+
+- **Windows:** MSVC toolchain
+- **Linux:** `sudo apt install libudev-dev libgtk-3-dev libxdo-dev`
 
 ```sh
 cargo build --release
-# target/release/lcdcap-rs.exe
+# target/release/lcdcap.exe  (Windows)  /  target/release/lcdcap  (Linux)
 ```
+
+Autostart registers itself on first run: HKCU `Run` key on Windows, `~/.config/autostart/lcdcap.desktop` on Linux.
 
 ## Gotchas learned the hard way
 

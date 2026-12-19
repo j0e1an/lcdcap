@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 use std::fs;
 use std::io::{BufReader, Read};
@@ -47,9 +50,15 @@ impl Default for Settings {
 }
 
 fn settings_path() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".config"))
+        .unwrap_or_else(|| PathBuf::from("."));
     base.join("lcdcap")
 }
 
@@ -302,7 +311,8 @@ impl AppState {
     }
 }
 
-fn set_run_key() {
+#[cfg(windows)]
+fn set_autostart() {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     if let Ok(exe) = std::env::current_exe() {
@@ -319,8 +329,23 @@ fn set_run_key() {
     }
 }
 
+#[cfg(not(windows))]
+fn set_autostart() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let dir = PathBuf::from(home).join(".config/autostart");
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(
+        dir.join("lcdcap.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=lcdcap\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        ),
+    );
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    set_run_key();
+    set_autostart();
     log_line("main: start");
 
     let event_loop = EventLoopBuilder::<UserMsg>::with_user_event().build();
