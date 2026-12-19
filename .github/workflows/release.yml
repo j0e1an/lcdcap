@@ -5,6 +5,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     strategy:
@@ -12,7 +16,7 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: apt deps
         if: matrix.os == 'ubuntu-latest'
@@ -25,7 +29,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp target/release/lcdcap.exe dist/
             curl -sL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
-            unzip -q ff.zip -d ff
+            7z x -offf ff.zip > /dev/null
             cp ff/*/bin/ffmpeg.exe dist/
             7z a -tzip lcdcap-windows-x86_64.zip dist/* > /dev/null
           else
@@ -35,7 +39,7 @@ jobs:
             cp ffmpeg-*/bin/ffmpeg dist/
             tar czf lcdcap-linux-x86_64.tar.gz -C dist .
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.os }}-bundle
           path: |
@@ -48,7 +52,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: bins
           merge-multiple: true
