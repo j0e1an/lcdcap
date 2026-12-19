@@ -1,0 +1,59 @@
+# lcdcap
+
+Play any video on the **Corsair iCUE LCD Cap for Elite Capellix coolers** — straight over USB, no iCUE required for the screen.
+
+A small Rust tray app for Windows. Pick a video, and it streams to the 480×480 round LCD at 20 fps and loops it. Starts with Windows and replays your last video at logon.
+
+## What it is
+
+The LCD Cap (`1b1c:0c39`) is a 480×480 JPEG-frame display hanging off the pump's USB. Corsair's iCUE drives it, but the transport is simple enough to talk to directly:
+
+- Each frame is a 480×480 JPEG, chunked into 1016-byte pieces.
+- Each chunk goes out as a 1024-byte HID report (report ID `0x02`):
+
+```
+offset  meaning
+0       0x02  report id
+1       0x05  fixed
+2       0x03  live framebuffer   (0x40 = slow gallery write — see gotchas)
+3       is_last chunk of frame (0/1)
+4-5     chunk index, u16 LE, restarts per frame
+6-7     valid bytes in this chunk, u16 LE (≤ 1016)
+8..     JPEG bytes, zero-padded to 1024
+```
+
+- ~1 ms sleep between writes; pace frames at your target fps.
+
+`lcdcap` shells out to **ffmpeg** to decode any video and pipe MJPEG frames, then writes them to the cap itself. It works alongside a running iCUE — iCUE keeps your fan curves and the RGB ring (e.g. ASUS Aura Sync), while lcdcap owns the screen.
+
+## Features
+
+- Tray app: **Play video…**, **Stop**, **Orientation (0°/90°/180°/270°)**, **Loop** (default on), **Quit**
+- Double-click the tray icon to open the file picker
+- Autostarts with Windows (HKCU `Run` key) and autoplays the last video
+- Accepts a file argument — drag onto the exe, or *Open with → lcdcap*
+- Center-crop fill (a 16:9 video loses its side edges instead of gaining letterbox bars)
+- Settings persisted to `%APPDATA%\lcdcap\settings.json`
+
+## Build
+
+Requires the MSVC toolchain and ffmpeg on `PATH`.
+
+```sh
+cargo build --release
+# target/release/lcdcap-rs.exe
+```
+
+## Gotchas learned the hard way
+
+- **Header byte 2** decides everything: `0x03` streams live at 20 fps; the `0x40` used by some community tools is a gallery-slot write — intermediate frames never render, only the last image lands, and heavy use **wedges the cap** until it is power-cycled (lift it off the pump's pogo pins for 5 s — no tools needed).
+- The cap reverts to its stored iCUE picture when nothing is streaming to it.
+- One writer at a time: close iCUE's LCD editor (or any other tool) while streaming.
+- No audio — the cap has no speaker.
+
+## Credits
+
+Protocol groundwork from the community:
+
+- [corsair-lcd-blank](https://github.com/toshokanneko/corsair-lcd-blank) — first public JPEG-chunk writer for the Capellix cap
+- [Algor](https://github.com/SRGP74mex/Algor) — pcap-verified protocol notes for the sibling Nautilus LCD Cap ([PROTOCOLO_LCD_CAP_OBSERVADO.md](https://github.com/SRGP74mex/Algor/blob/main/docs/PROTOCOLO_LCD_CAP_OBSERVADO.md))

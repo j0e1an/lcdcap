@@ -1,0 +1,14 @@
+[package]
+name = "lcdcap-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hidapi = "2.6.7"
+image = "0.25.10"
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tao = "0.38.0"
+tray-icon = "0.28.0"
+winreg = "0.56.0"
