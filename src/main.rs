@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
 use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
@@ -311,6 +310,20 @@ impl AppState {
     }
 }
 
+/// Sleeps on Windows default to ~1.5 ms granularity; the per-chunk 1 ms
+/// pacing in send_frame burns CPU without it.
+#[cfg(windows)]
+fn bump_timer_resolution() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(period: u32) -> u32;
+    }
+    unsafe { timeBeginPeriod(1); }
+}
+
+#[cfg(not(windows))]
+fn bump_timer_resolution() {}
+
 #[cfg(windows)]
 fn set_autostart() {
     use winreg::enums::HKEY_CURRENT_USER;
@@ -345,15 +358,15 @@ fn set_autostart() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    bump_timer_resolution();
     set_autostart();
     log_line("main: start");
 
     let event_loop = EventLoopBuilder::<UserMsg>::with_user_event().build();
     log_line("main: event loop built");
-    let _window = WindowBuilder::new()
-        .with_visible(false)
-        .build(&event_loop)?;
-    log_line("main: window built");
+    // No helper window: tray-icon creates its own hidden message window, and
+    // an extra always-invisible tao window caused a WM_PAINT wake-up storm
+    // (~60% CPU) on Windows.
     // hidden helper window: keeps the message pump alive for tray events
     // (tao on Windows pumps messages only when at least one window exists)
 
@@ -500,6 +513,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } => *control_flow = ControlFlow::Exit,
             _ => {}
+        }
+        if *control_flow != ControlFlow::Exit {
+            *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
         }
     });
 
