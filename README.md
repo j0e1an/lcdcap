@@ -2,11 +2,11 @@
 
 Play any video on the **Corsair iCUE LCD Cap for Elite Capellix coolers** — straight over USB, no iCUE required for the screen.
 
-A small Rust tray app for Windows and Linux. Pick a video, and it streams to the 480×480 round LCD at 20 fps and loops it. Starts with the OS and replays your last video at logon.
+A small Rust tray app for Windows and Linux. Pick a video — or paste a **YouTube link** and it streams straight from the pipe — to the 480×480 round LCD at 20 fps and loops it. Starts with the OS and replays your last video at logon.
 
 **Tested on:** CORSAIR iCUE H150i Elite with the official *LCD Cap for Elite Capellix coolers* (`1b1c:0c39`), Windows 11.
 
-**Install:** grab the [latest release](https://github.com/j0e1an/lcdcap/releases/latest), extract, run `lcdcap` — **ffmpeg is bundled** in the archive, nothing to install. (`lcdcap` prefers an `ffmpeg` binary sitting next to it and falls back to `PATH`.)
+**Install:** grab the [latest release](https://github.com/j0e1an/lcdcap/releases/latest), extract, run `lcdcap` — **ffmpeg and yt-dlp are bundled** in the archive, nothing to install. (`lcdcap` prefers `ffmpeg`/`yt-dlp` binaries sitting next to it and falls back to `PATH`.)
 
 ## What it is
 
@@ -32,10 +32,11 @@ offset  meaning
 
 ## Features
 
-- Tray app: **Play video…**, **Stop**, **Orientation (0°/90°/180°/270°)**, **Loop** (default on), **Quit**
+- Tray app: **Play video…**, **Play YouTube…**, **Stop**, **Orientation (0°/90°/180°/270°)**, **Loop** (default on), **Quit**
+- **Play YouTube…**: paste any YouTube link into the popup — `yt-dlp` streams the video straight into ffmpeg, so playback starts in seconds no matter how long the video is (audio is skipped, ≤480p is picked)
 - Double-click the tray icon to open the file picker
-- Autostarts with Windows (HKCU `Run` key) and autoplays the last video
-- Accepts a file argument — drag onto the exe, or *Open with → lcdcap*
+- Autostarts with Windows (HKCU `Run` key) and autoplays the last video or link
+- Accepts a file **or YouTube URL** argument — drag onto the exe, or *Open with → lcdcap*
 - Center-crop fill (a 16:9 video loses its side edges instead of gaining letterbox bars)
 - Settings persisted to `%APPDATA%\lcdcap\settings.json`
 

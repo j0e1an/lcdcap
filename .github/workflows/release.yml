@@ -22,7 +22,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libgtk-3-dev libxdo-dev
       - run: cargo build --release
-      - name: stage app + bundled ffmpeg
+      - name: stage app + bundled ffmpeg & yt-dlp
         shell: bash
         run: |
           mkdir -p dist
@@ -31,12 +31,15 @@ jobs:
             curl -sL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
             7z x ff.zip -off > /dev/null
             cp ff/*/bin/ffmpeg.exe dist/
+            curl -sL -o dist/yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
             7z a -tzip lcdcap-windows-x86_64.zip dist/* > /dev/null
           else
             cp target/release/lcdcap dist/
             curl -sL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz
             tar xf ff.tar.xz
             cp ffmpeg-*/bin/ffmpeg dist/
+            curl -sL -o dist/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
+            chmod +x dist/yt-dlp
             tar czf lcdcap-linux-x86_64.tar.gz -C dist .
           fi
       - uses: actions/upload-artifact@v5
@@ -65,5 +68,6 @@ jobs:
             - `lcdcap-windows-x86_64.zip` — Windows 10/11
             - `lcdcap-linux-x86_64.tar.gz` — Linux (X11 tray; built on Ubuntu 24.04)
 
-            **ffmpeg is bundled** — extract the archive somewhere and run `lcdcap`; nothing to install.
+            **ffmpeg and yt-dlp are bundled** — extract the archive somewhere and run `lcdcap`; nothing to install.
+            New: **Play YouTube…** — paste a link and it streams straight to the cap.
             First run registers autostart and shows the tray icon.

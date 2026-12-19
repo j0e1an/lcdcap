@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::PathBuf;
@@ -31,7 +32,8 @@ const DEFAULT_FPS: f64 = 20.0;
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Settings {
-    video: Option<PathBuf>,
+    video: Option<String>,
+    last_youtube: Option<String>,
     orientation: u16,
     fps: f64,
     loop_playback: bool,
@@ -42,12 +44,36 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             video: None,
+            last_youtube: None,
             orientation: 0,
             fps: DEFAULT_FPS,
             loop_playback: true,
             autostart: true,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    File(PathBuf),
+    Url(String),
+}
+
+fn is_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+fn is_youtube(s: &str) -> bool {
+    s.contains("youtube.com") || s.contains("youtu.be")
+}
+
+fn source_of(video: Option<&String>) -> Option<Source> {
+    let v = video?;
+    Some(if is_url(v) {
+        Source::Url(v.clone())
+    } else {
+        Source::File(PathBuf::from(v))
+    })
 }
 
 fn settings_path() -> PathBuf {
@@ -114,14 +140,30 @@ fn send_frame(dev: &hidapi::HidDevice, jpeg: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Prefer a binary bundled next to the exe; fall back to PATH.
+fn tool(name: &str) -> OsString {
+    let exe_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let local = exe.parent()?.join(&exe_name);
+            local.is_file().then(|| local.into_os_string())
+        })
+        .unwrap_or_else(|| exe_name.into())
+}
+
 fn play_session(
-    video: &PathBuf,
+    source: &Source,
     orientation: u16,
     fps: f64,
     stop: &AtomicBool,
-    child_slot: &Arc<Mutex<Option<Child>>>,
+    children: &Arc<Mutex<Vec<Child>>>,
 ) -> Result<(), String> {
-    log_line(&format!("session start: {:?} ori={orientation} fps={fps}", video));
+    log_line(&format!("session start: {source:?} ori={orientation} fps={fps}"));
     let api = hidapi::HidApi::new().map_err(|e| format!("HidApi: {e}"))?;
     let dev = api
         .open(VID, PID)
@@ -136,28 +178,55 @@ fn play_session(
     let interval = Duration::from_secs_f64(1.0 / fps);
     let mut total_frames: u64 = 0;
 
-    // Prefer an ffmpeg bundled next to the exe; fall back to PATH.
-    let ffmpeg = std::env::current_exe()
-        .ok()
-        .and_then(|exe| {
-            let local = exe.parent()?.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
-            local.is_file().then(|| local.into_os_string())
-        })
-        .unwrap_or_else(|| "ffmpeg".into());
+    let ffmpeg = tool("ffmpeg");
 
     loop {
+        // For URLs: yt-dlp streams the video-only byte stream into ffmpeg's stdin.
+        let mut yt_child = match source {
+            Source::File(_) => None,
+            Source::Url(url) => {
+                let mut ytc = Command::new(tool("yt-dlp"));
+                ytc.args([
+                    "-f",
+                    "bv*[height<=480][ext=mp4]/bv",
+                    "--no-playlist",
+                    "--no-progress",
+                    "-q",
+                    "-o",
+                    "-",
+                ])
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+                #[cfg(windows)]
+                ytc.creation_flags(0x0800_0000);
+                Some(ytc.spawn().map_err(|e| {
+                    format!("spawn yt-dlp: {e} — is yt-dlp next to lcdcap or on PATH?")
+                })?)
+            }
+        };
+
         let mut cmd = Command::new(&ffmpeg);
         cmd.arg("-hide_banner")
             .arg("-loglevel")
-            .arg("error")
-            .arg("-i")
-            .arg(video)
-            .arg("-vf")
+            .arg("error");
+        match source {
+            Source::File(p) => {
+                cmd.arg("-i").arg(p);
+            }
+            Source::Url(_) => {
+                cmd.args(["-f", "mp4", "-i", "pipe:"]);
+            }
+        }
+        cmd.arg("-vf")
             .arg(&vf)
-            .args(["-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "6", "-an", "-sn", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .args(["-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "6", "-an", "-sn", "-"]);
+        match &mut yt_child {
+            Some(yt) => cmd.stdin(Stdio::from(yt.stdout.take().expect("yt-dlp stdout"))),
+            None => cmd.stdin(Stdio::null()),
+        };
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -165,8 +234,12 @@ fn play_session(
         log_line(&format!("ffmpeg spawned pid {}", child.id()));
         let stdout = child.stdout.take().expect("piped stdout");
         {
-            let mut slot = child_slot.lock().unwrap();
-            *slot = Some(child);
+            let mut slot = children.lock().unwrap();
+            slot.clear();
+            if let Some(yt) = yt_child {
+                slot.push(yt);
+            }
+            slot.push(child);
         }
 
         let mut reader = BufReader::new(stdout);
@@ -213,18 +286,22 @@ fn play_session(
             }
         }
 
-        // terminate this cycle's ffmpeg
-        let mut slot = child_slot.lock().unwrap();
-        if let Some(mut c) = slot.take() {
+        // terminate this cycle's ffmpeg (and yt-dlp)
+        let mut slot = children.lock().unwrap();
+        for mut c in slot.drain(..) {
             let _ = c.kill();
             let _ = c.wait();
         }
+        drop(slot);
 
         if stop.load(Ordering::Relaxed) || !eof {
             return Ok(()); // stopped by user
         }
         if total_frames == cycle_start_frames {
-            return Err("ffmpeg produced no frames — bad file, or ffmpeg missing next to lcdcap and on PATH".into());
+            return Err(match source {
+                Source::File(_) => "ffmpeg produced no frames — bad file, or ffmpeg missing next to lcdcap and on PATH".into(),
+                Source::Url(u) => format!("no frames from {u} — bad link, or yt-dlp/ffmpeg missing next to lcdcap and on PATH"),
+            });
         }
         if !loop_requested.load(Ordering::Relaxed) {
             return Ok(());
@@ -274,19 +351,21 @@ enum UserMsg {
     Menu(MenuEvent),
     Tray(TrayIconEvent),
     Notify(String),
+    Youtube(Option<String>),
 }
 
 struct AppState {
     settings: Settings,
     stop: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+    children: Arc<Mutex<Vec<Child>>>,
     handle: Option<thread::JoinHandle<()>>,
+    popup_open: Arc<AtomicBool>,
 }
 
 impl AppState {
     fn stop_playback(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        for mut c in self.children.lock().unwrap().drain(..) {
             let _ = c.kill();
         }
         if let Some(h) = self.handle.take() {
@@ -297,7 +376,7 @@ impl AppState {
     fn play(&mut self, tray: &TrayIcon) {
         self.stop_playback();
         self.stop.store(false, Ordering::Relaxed);
-        let Some(video) = self.settings.video.clone() else {
+        let Some(source) = source_of(self.settings.video.as_ref()) else {
             return;
         };
         let orientation = self.settings.orientation;
@@ -305,19 +384,106 @@ impl AppState {
         loop_requested.store(self.settings.loop_playback, Ordering::Relaxed);
 
         let stop = self.stop.clone();
-        let child = self.child.clone();
+        let children = self.children.clone();
 
         self.handle = Some(
             thread::Builder::new()
                 .name("playback".into())
                 .spawn(move || {
-                    if let Err(e) = play_session(&video, orientation, fps, &stop, &child) {
+                    if let Err(e) = play_session(&source, orientation, fps, &stop, &children) {
                         report_error(e);
                     }
                 })
                 .expect("spawn playback thread"),
         );
         let _ = tray;
+    }
+
+    /// Opens the YouTube-link popup on its own thread, unless one is already open.
+    fn open_yt_popup(&mut self, proxy: tao::event_loop::EventLoopProxy<UserMsg>) {
+        if self.popup_open.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let last = self
+            .settings
+            .video
+            .clone()
+            .filter(|v| is_url(v))
+            .or_else(|| self.settings.last_youtube.clone())
+            .unwrap_or_default();
+        let popup_open = self.popup_open.clone();
+        std::thread::spawn(move || {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Relaxed);
+                }
+            }
+            let _guard = Guard(popup_open); // resets the flag even if the popup thread panics
+            let options = eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default()
+                    .with_inner_size([460.0, 120.0])
+                    .with_resizable(false),
+                // the popup runs on its own thread; winit must be told that's OK
+                event_loop_builder: Some(Box::new(|builder| {
+                    #[cfg(windows)]
+                    {
+                        use winit::platform::windows::EventLoopBuilderExtWindows;
+                        builder.with_any_thread(true);
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        use winit::platform::x11::EventLoopBuilderExtX11;
+                        builder.with_any_thread(true);
+                    }
+                })),
+                ..Default::default()
+            };
+            let app = YtPopup { text: last, proxy, first: true };
+            let _ = eframe::run_native(
+                "lcdcap — YouTube link",
+                options,
+                Box::new(move |_| Ok(Box::new(app))),
+            );
+        });
+    }
+}
+
+struct YtPopup {
+    text: String,
+    proxy: tao::event_loop::EventLoopProxy<UserMsg>,
+    first: bool,
+}
+
+impl eframe::App for YtPopup {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        ui.label("Paste or type a YouTube link:");
+        let re = ui.add(
+            egui::TextEdit::singleline(&mut self.text)
+                .desired_width(f32::INFINITY)
+                .hint_text("https://www.youtube.com/watch?v=..."),
+        );
+        if self.first {
+            re.request_focus();
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(&ctx) {
+                ctx.send_viewport_cmd(cmd);
+            }
+            self.first = false;
+        }
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        ui.horizontal(|ui| {
+            let play = ui.button("Play").clicked() || (enter && !self.text.trim().is_empty());
+            if play {
+                let link = self.text.trim().to_string();
+                let _ = self.proxy.send_event(UserMsg::Youtube(Some(link)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if ui.button("Cancel").clicked() || esc {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
     }
 }
 
@@ -394,7 +560,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = Icon::from_rgba(img.into_raw(), w, h)?;
 
     let mut settings = load_settings();
-    let arg_video = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_file());
+    let arg_video = std::env::args()
+        .nth(1)
+        .filter(|a| is_url(a) || PathBuf::from(a).is_file());
     if arg_video.is_some() {
         settings.video = arg_video;
         save_settings(&settings);
@@ -403,6 +571,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let menu = Menu::new();
     let play_item = MenuItem::with_id("play", "Play video…", true, None);
+    let youtube_item = MenuItem::with_id("youtube", "Play YouTube…", true, None);
     let stop_item = MenuItem::with_id("stop", "Stop", true, None);
     let sep1 = PredefinedMenuItem::separator();
     let ori_submenu = Submenu::new("Orientation", true);
@@ -420,6 +589,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sep2 = PredefinedMenuItem::separator();
     let quit_item = MenuItem::with_id("quit", "Quit lcdcap", true, None);
     menu.append(&play_item)?;
+    menu.append(&youtube_item)?;
     menu.append(&stop_item)?;
     menu.append(&sep1)?;
     menu.append(&ori_submenu)?;
@@ -431,8 +601,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = AppState {
         settings,
         stop: Arc::new(AtomicBool::new(false)),
-        child: Arc::new(Mutex::new(None)),
+        children: Arc::new(Mutex::new(Vec::new())),
         handle: None,
+        popup_open: Arc::new(AtomicBool::new(false)),
     };
 
     let tray = TrayIconBuilder::new()
@@ -454,9 +625,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &loop_item,
     );
 
-    if let Some(v) = &state.settings.video.clone() {
-        log_line(&format!("main: autoplay {:?}", v));
-        if v.is_file() {
+    if let Some(v) = state.settings.video.clone() {
+        log_line(&format!("main: autoplay {v:?}"));
+        if !is_url(&v) && !PathBuf::from(&v).is_file() {
+            log_line("main: autoplay skipped, file missing");
+        } else {
             state.play(&tray);
         }
     } else {
@@ -487,7 +660,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .add_filter("All files", &["*"])
             .pick_file()
         {
-            state.settings.video = Some(path);
+            state.settings.video = Some(path.to_string_lossy().into_owned());
             save_settings(&state.settings);
             state.play(tray);
         }
@@ -499,6 +672,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(UserMsg::Menu(me)) => {
                 match me.id().0.as_str() {
                     "play" => open_picker(&mut state, &tray),
+                    "youtube" => state.open_yt_popup(proxy.clone()),
                     "stop" => state.stop_playback(),
                     "loop" => {
                         state.settings.loop_playback = loop_item.is_checked();
@@ -536,6 +710,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::UserEvent(UserMsg::Notify(_)) => {}
+            Event::UserEvent(UserMsg::Youtube(Some(link))) => {
+                if !is_youtube(&link) {
+                    report_error(format!("Not a YouTube link: {link}"));
+                } else {
+                    state.settings.video = Some(link.clone());
+                    state.settings.last_youtube = Some(link);
+                    save_settings(&state.settings);
+                    state.play(&tray);
+                }
+            }
+            Event::UserEvent(UserMsg::Youtube(None)) => {}
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
