@@ -35,6 +35,7 @@ struct Settings {
     orientation: u16,
     fps: f64,
     loop_playback: bool,
+    autostart: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +45,7 @@ impl Default for Settings {
             orientation: 0,
             fps: DEFAULT_FPS,
             loop_playback: true,
+            autostart: true,
         }
     }
 }
@@ -334,41 +336,48 @@ fn bump_timer_resolution() {
 fn bump_timer_resolution() {}
 
 #[cfg(windows)]
-fn set_autostart() {
+fn set_autostart(enabled: bool) {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER)
-            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
-        {
-            let (key, _) = hkcu;
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+    {
+        let (key, _) = hkcu;
+        if enabled {
             if key.get_value::<String, _>("lcdcap").ok().as_deref()
                 != Some(&exe.to_string_lossy().to_string())
             {
                 let _ = key.set_value("lcdcap", &exe.to_string_lossy().to_string());
             }
+        } else {
+            let _ = key.delete_value("lcdcap");
         }
     }
 }
 
 #[cfg(not(windows))]
-fn set_autostart() {
+fn set_autostart(enabled: bool) {
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(home) = std::env::var_os("HOME") else { return };
     let dir = PathBuf::from(home).join(".config/autostart");
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(
-        dir.join("lcdcap.desktop"),
-        format!(
-            "[Desktop Entry]\nType=Application\nName=lcdcap\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-            exe.display()
-        ),
-    );
+    let file = dir.join("lcdcap.desktop");
+    if enabled {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            file,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=lcdcap\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            ),
+        );
+    } else {
+        let _ = fs::remove_file(file);
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     bump_timer_resolution();
-    set_autostart();
     log_line("main: start");
 
     let event_loop = EventLoopBuilder::<UserMsg>::with_user_event().build();
@@ -384,6 +393,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (w, h) = (img.width(), img.height());
     let icon = Icon::from_rgba(img.into_raw(), w, h)?;
 
+    let mut settings = load_settings();
+    let arg_video = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_file());
+    if arg_video.is_some() {
+        settings.video = arg_video;
+        save_settings(&settings);
+    }
+    set_autostart(settings.autostart);
+
     let menu = Menu::new();
     let play_item = MenuItem::with_id("play", "Play video…", true, None);
     let stop_item = MenuItem::with_id("stop", "Stop", true, None);
@@ -396,7 +413,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for it in [&ori0, &ori90, &ori180, &ori270] {
         ori_submenu.append(it)?;
     }
-    let loop_item = CheckMenuItem::with_id("loop", "Loop", true, true, None);
+    let loop_item = CheckMenuItem::with_id("loop", "Loop", true, settings.loop_playback, None);
+    let autostart_label = if cfg!(windows) { "Start with Windows" } else { "Start at login" };
+    let autostart_item =
+        CheckMenuItem::with_id("autostart", autostart_label, true, settings.autostart, None);
     let sep2 = PredefinedMenuItem::separator();
     let quit_item = MenuItem::with_id("quit", "Quit lcdcap", true, None);
     menu.append(&play_item)?;
@@ -404,15 +424,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     menu.append(&sep1)?;
     menu.append(&ori_submenu)?;
     menu.append(&loop_item)?;
+    menu.append(&autostart_item)?;
     menu.append(&sep2)?;
     menu.append(&quit_item)?;
-
-    let mut settings = load_settings();
-    let arg_video = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_file());
-    if arg_video.is_some() {
-        settings.video = arg_video;
-        save_settings(&settings);
-    }
 
     let mut state = AppState {
         settings,
@@ -489,6 +503,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "loop" => {
                         state.settings.loop_playback = loop_item.is_checked();
                         loop_requested.store(state.settings.loop_playback, Ordering::Relaxed);
+                        save_settings(&state.settings);
+                    }
+                    "autostart" => {
+                        state.settings.autostart = autostart_item.is_checked();
+                        set_autostart(state.settings.autostart);
                         save_settings(&state.settings);
                     }
                     "quit" => {
