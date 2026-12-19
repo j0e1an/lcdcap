@@ -54,10 +54,19 @@ fn settings_path() -> PathBuf {
 }
 
 fn load_settings() -> Settings {
-    fs::read(settings_path())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    match fs::read(settings_path().join("settings.json")) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(s) => s,
+            Err(e) => {
+                log_line(&format!(
+                    "settings parse err: {e} | raw={}",
+                    String::from_utf8_lossy(&b)
+                ));
+                Settings::default()
+            }
+        },
+        Err(_) => Settings::default(),
+    }
 }
 
 fn save_settings(s: &Settings) {
@@ -102,10 +111,12 @@ fn play_session(
     stop: &AtomicBool,
     child_slot: &Arc<Mutex<Option<Child>>>,
 ) -> Result<(), String> {
+    log_line(&format!("session start: {:?} ori={orientation} fps={fps}", video));
     let api = hidapi::HidApi::new().map_err(|e| format!("HidApi: {e}"))?;
     let dev = api
         .open(VID, PID)
         .map_err(|_| "LCD cap not found on USB".to_string())?;
+    log_line("hid open");
 
     let vf = format!(
         "fps={fps},{transpose}crop='min(iw,ih)':'min(iw,ih)',scale=480:480",
@@ -113,6 +124,7 @@ fn play_session(
     );
 
     let interval = Duration::from_secs_f64(1.0 / fps);
+    let mut total_frames: u64 = 0;
 
     loop {
         let mut cmd = Command::new("ffmpeg");
@@ -125,11 +137,13 @@ fn play_session(
             .arg(&vf)
             .args(["-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "6", "-an", "-sn", "-"])
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
         let mut child = cmd.spawn().map_err(|e| format!("spawn ffmpeg: {e}"))?;
+        log_line(&format!("ffmpeg spawned pid {}", child.id()));
         let stdout = child.stdout.take().expect("piped stdout");
         {
             let mut slot = child_slot.lock().unwrap();
@@ -140,6 +154,7 @@ fn play_session(
         let mut buf: Vec<u8> = Vec::with_capacity(128 * 1024);
         let mut tmp = [0u8; 64 * 1024];
         let t0 = Instant::now();
+        let cycle_start_frames = total_frames;
         let mut n: u64 = 0;
         let mut eof = false;
 
@@ -156,6 +171,10 @@ fn play_session(
                         let jpeg = buf[start..end].to_vec();
                         buf.drain(..end);
                         n += 1;
+                        total_frames += 1;
+                        if total_frames == 1 {
+                            log_line("first frame sent");
+                        }
                         send_frame(&dev, &jpeg)?;
                         let target = t0 + interval.saturating_mul(n as u32);
                         if let Some(d) = target.checked_duration_since(Instant::now()) {
@@ -182,13 +201,46 @@ fn play_session(
             let _ = c.wait();
         }
 
-        if stop.load(Ordering::Relaxed) || eof == false {
+        if stop.load(Ordering::Relaxed) || !eof {
             return Ok(()); // stopped by user
+        }
+        if total_frames == cycle_start_frames {
+            return Err("ffmpeg produced no frames — bad file or ffmpeg not on PATH".into());
         }
         if !loop_requested.load(Ordering::Relaxed) {
             return Ok(());
         }
     }
+}
+
+fn report_error(e: String) {
+    log_line(&e);
+    std::thread::spawn(move || {
+        let _ = rfd::MessageDialog::new()
+            .set_title("lcdcap")
+            .set_description(e)
+            .set_level(rfd::MessageLevel::Warning)
+            .show();
+    });
+}
+
+fn log_line(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(settings_path().join("log.txt"))
+    {
+        let _ = writeln!(f, "{} {msg}", chrono_like_time());
+    }
+}
+
+fn chrono_like_time() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("[{secs}]")
 }
 
 static loop_requested: AtomicBool = AtomicBool::new(true);
@@ -241,11 +293,7 @@ impl AppState {
                 .name("playback".into())
                 .spawn(move || {
                     if let Err(e) = play_session(&video, orientation, fps, &stop, &child) {
-                        let _ = rfd::MessageDialog::new()
-                            .set_title("lcdcap")
-                            .set_description(e)
-                            .set_level(rfd::MessageLevel::Warning)
-                            .show();
+                        report_error(e);
                     }
                 })
                 .expect("spawn playback thread"),
@@ -273,11 +321,14 @@ fn set_run_key() {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     set_run_key();
+    log_line("main: start");
 
     let event_loop = EventLoopBuilder::<UserMsg>::with_user_event().build();
+    log_line("main: event loop built");
     let _window = WindowBuilder::new()
         .with_visible(false)
         .build(&event_loop)?;
+    log_line("main: window built");
     // hidden helper window: keeps the message pump alive for tray events
     // (tao on Windows pumps messages only when at least one window exists)
 
@@ -328,6 +379,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_icon(icon.clone())
         .with_tooltip("lcdcap — Corsair LCD Cap video")
         .build()?;
+    log_line("main: tray built");
 
     fn sync_ui(state: &AppState, ori: [&CheckMenuItem; 4], loop_item: &CheckMenuItem) {
         for (i, it) in ori.iter().enumerate() {
@@ -342,9 +394,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(v) = &state.settings.video.clone() {
+        log_line(&format!("main: autoplay {:?}", v));
         if v.is_file() {
             state.play(&tray);
         }
+    } else {
+        log_line("main: no video in settings");
     }
 
     let proxy = event_loop.create_proxy();
