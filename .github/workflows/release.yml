@@ -18,19 +18,29 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libgtk-3-dev libxdo-dev
       - run: cargo build --release
-      - name: stage binary
+      - name: stage app + bundled ffmpeg
         shell: bash
         run: |
-          mkdir dist
+          mkdir -p dist
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/lcdcap.exe dist/lcdcap-windows-x86_64.exe
+            cp target/release/lcdcap.exe dist/
+            curl -sL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
+            unzip -q ff.zip -d ff
+            cp ff/*/bin/ffmpeg.exe dist/
+            7z a -tzip lcdcap-windows-x86_64.zip dist/* > /dev/null
           else
-            cp target/release/lcdcap dist/lcdcap-linux-x86_64
+            cp target/release/lcdcap dist/
+            curl -sL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz
+            tar xf ff.tar.xz
+            cp ffmpeg-*/bin/ffmpeg dist/
+            tar czf lcdcap-linux-x86_64.tar.gz -C dist .
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os }}-bin
-          path: dist/*
+          name: ${{ matrix.os }}-bundle
+          path: |
+            lcdcap-*.zip
+            lcdcap-*.tar.gz
 
   release:
     needs: build
@@ -48,7 +58,8 @@ jobs:
           body: |
             Tray app for playing looping videos on the Corsair iCUE LCD Cap (Elite Capellix, `1b1c:0c39`).
 
-            - `lcdcap-windows-x86_64.exe` — Windows 10/11
-            - `lcdcap-linux-x86_64` — Linux (X11 tray; built on Ubuntu 24.04)
+            - `lcdcap-windows-x86_64.zip` — Windows 10/11
+            - `lcdcap-linux-x86_64.tar.gz` — Linux (X11 tray; built on Ubuntu 24.04)
 
-            Needs ffmpeg on PATH. First run registers autostart and shows the tray icon.
+            **ffmpeg is bundled** — extract the archive somewhere and run `lcdcap`; nothing to install.
+            First run registers autostart and shows the tray icon.

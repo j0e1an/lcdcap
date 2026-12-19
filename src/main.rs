@@ -134,8 +134,17 @@ fn play_session(
     let interval = Duration::from_secs_f64(1.0 / fps);
     let mut total_frames: u64 = 0;
 
+    // Prefer an ffmpeg bundled next to the exe; fall back to PATH.
+    let ffmpeg = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let local = exe.parent()?.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+            local.is_file().then(|| local.into_os_string())
+        })
+        .unwrap_or_else(|| "ffmpeg".into());
+
     loop {
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(&ffmpeg);
         cmd.arg("-hide_banner")
             .arg("-loglevel")
             .arg("error")
@@ -213,7 +222,7 @@ fn play_session(
             return Ok(()); // stopped by user
         }
         if total_frames == cycle_start_frames {
-            return Err("ffmpeg produced no frames — bad file or ffmpeg not on PATH".into());
+            return Err("ffmpeg produced no frames — bad file, or ffmpeg missing next to lcdcap and on PATH".into());
         }
         if !loop_requested.load(Ordering::Relaxed) {
             return Ok(());

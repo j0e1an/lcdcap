@@ -4,7 +4,9 @@ Play any video on the **Corsair iCUE LCD Cap for Elite Capellix coolers** — st
 
 A small Rust tray app for Windows and Linux. Pick a video, and it streams to the 480×480 round LCD at 20 fps and loops it. Starts with the OS and replays your last video at logon.
 
-**Tested on:** CORSAIR iCUE H150i Elite with the official *LCD Cap for Elite Capellix coolers* (`1b1c:0c39`), Windows 11. Prebuilt binaries: [latest release](https://github.com/j0e1an/lcdcap/releases/latest) — `lcdcap-windows-x86_64.exe` and `lcdcap-linux-x86_64` (X11 tray, built on Ubuntu 24.04).
+**Tested on:** CORSAIR iCUE H150i Elite with the official *LCD Cap for Elite Capellix coolers* (`1b1c:0c39`), Windows 11.
+
+**Install:** grab the [latest release](https://github.com/j0e1an/lcdcap/releases/latest), extract, run `lcdcap` — **ffmpeg is bundled** in the archive, nothing to install. (`lcdcap` prefers an `ffmpeg` binary sitting next to it and falls back to `PATH`.)
 
 ## What it is
 
@@ -37,9 +39,9 @@ offset  meaning
 - Center-crop fill (a 16:9 video loses its side edges instead of gaining letterbox bars)
 - Settings persisted to `%APPDATA%\lcdcap\settings.json`
 
-## Build
+## Build from source
 
-Requires ffmpeg on `PATH`, plus:
+Requires ffmpeg on `PATH` for development, plus:
 
 - **Windows:** MSVC toolchain
 - **Linux:** `sudo apt install libudev-dev libgtk-3-dev libxdo-dev`
