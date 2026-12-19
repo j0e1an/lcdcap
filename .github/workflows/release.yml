@@ -29,7 +29,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp target/release/lcdcap.exe dist/
             curl -sL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
-            7z x -offf ff.zip > /dev/null
+            7z x ff.zip -off > /dev/null
             cp ff/*/bin/ffmpeg.exe dist/
             7z a -tzip lcdcap-windows-x86_64.zip dist/* > /dev/null
           else
