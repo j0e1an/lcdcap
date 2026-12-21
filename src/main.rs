@@ -216,7 +216,8 @@ fn play_session(
                 cmd.arg("-i").arg(p);
             }
             Source::Url(_) => {
-                cmd.args(["-f", "mp4", "-i", "pipe:"]);
+                // no forced "-f mp4": yt-dlp may emit HLS/TS segments, ffmpeg probes the pipe
+                cmd.arg("-i").arg("pipe:");
             }
         }
         cmd.arg("-vf")
